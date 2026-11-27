@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { UserPlus } from 'lucide-react';
+import { UserPlus, CheckCircle } from 'lucide-react';
 import {
   getActiveSession,
-  addParticipant
+  addParticipant,
+  listParticipants,
+  rememberMe,
+  loadMe,
+  forgetMe
 } from '../firebase/database';
 
 const ParticipantPortal = () => {
@@ -12,19 +16,29 @@ const ParticipantPortal = () => {
   const [error, setError] = useState('');
   const [checkingSession, setCheckingSession] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState(null);
+  const [savedMe, setSavedMe] = useState(null);   // already registered on this device for this session
   const navigate = useNavigate();
 
-  // Check for active session on mount
+  // Keep the URL's test parameter (development only) when moving to the task page.
+  const goToTask = (me) => navigate(`/session/${me.sessionId}/task${window.location.search}`, {
+    state: { participantId: me.participantId, participantName: me.name, sessionId: me.sessionId }
+  });
+
   useEffect(() => {
     checkForActiveSession();
   }, []);
 
   const checkForActiveSession = async () => {
+    setCheckingSession(true);
     try {
       const session = await getActiveSession();
       if (session) {
         setActiveSessionId(session.id);
+        setError('');
+        const me = loadMe();
+        setSavedMe(me && me.sessionId === session.id ? me : null);
       } else {
+        setActiveSessionId(null);
         setError('There is no active session right now. Wait for the instructor to start one.');
       }
     } catch (error) {
@@ -36,36 +50,43 @@ const ParticipantPortal = () => {
   };
 
   const joinSession = async () => {
-    if (!name.trim()) {
+    const trimmed = name.trim();
+    if (!trimmed) {
       setError('Please enter a name');
       return;
     }
 
-    if (!activeSessionId) {
-      setError('There is no active session. Wait for the instructor to start one.');
-      return;
-    }
-    
     setLoading(true);
     setError('');
     try {
-      const result = await addParticipant(activeSessionId, {
-        name: name.trim(),
+      // Check again now: the page may have been opened before the instructor started a new session.
+      const session = await getActiveSession();
+      if (!session) {
+        setActiveSessionId(null);
+        setError('There is no active session. Wait for the instructor to start one.');
+        return;
+      }
+      setActiveSessionId(session.id);
+
+      const existing = await listParticipants(session.id);
+      if (existing.some(p => (p.name || '').trim().toLowerCase() === trimmed.toLowerCase())) {
+        setError(`The name "${trimmed}" is already registered in this session. If that is you, continue on the device you registered with; otherwise add something to the name (for example the first letter of your surname).`);
+        return;
+      }
+
+      const result = await addParticipant(session.id, {
+        name: trimmed,
         status: 'waiting'
       });
-      
+
       if (result.success) {
-        navigate(`/session/${activeSessionId}/task`, {
-          state: { 
-            participantId: result.id, 
-            participantName: name.trim(),
-            sessionId: activeSessionId
-          }
-        });
+        const me = { sessionId: session.id, participantId: result.id, name: trimmed };
+        rememberMe(me);
+        goToTask(me);
       }
     } catch (error) {
       console.error('Error joining session:', error);
-      setError('Error joining the session. Please try again.');
+      setError('Error joining the session. Check your internet connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -73,7 +94,7 @@ const ParticipantPortal = () => {
 
   const ErrorDisplay = ({ message, onClose }) => {
     if (!message) return null;
-    
+
     return (
       <div className="mb-4 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded">
         <div className="flex items-center justify-between">
@@ -97,15 +118,42 @@ const ParticipantPortal = () => {
     );
   }
 
+  // Already registered on this device for the current session: continue instead of registering twice.
+  if (savedMe) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-6" dir="ltr">
+        <div className="max-w-md mx-auto">
+          <div className="bg-white rounded-lg shadow-lg p-8 text-center">
+            <CheckCircle className="w-16 h-16 mx-auto mb-4 text-green-600" />
+            <h2 className="text-2xl font-bold mb-2">You are already registered as {savedMe.name}</h2>
+            <p className="text-gray-600 mb-6">You can continue where you left off.</p>
+            <button
+              onClick={() => goToTask(savedMe)}
+              className="w-full bg-indigo-600 text-white py-3 rounded-lg font-medium hover:bg-indigo-700"
+            >
+              Continue to the task
+            </button>
+            <button
+              onClick={() => { forgetMe(); setSavedMe(null); }}
+              className="mt-4 text-sm text-indigo-600 underline"
+            >
+              Not me – register someone else on this device
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-6" dir="ltr">
       <div className="max-w-md mx-auto">
         <div className="bg-white rounded-lg shadow-lg p-8">
           <UserPlus className="w-16 h-16 mx-auto mb-6 text-indigo-600" />
           <h2 className="text-2xl font-bold text-center mb-6">Join the Task</h2>
-          
+
           <ErrorDisplay message={error} onClose={error.includes('no active session') ? null : () => setError('')} />
-          
+
           {activeSessionId ? (
             <div className="space-y-4">
               <div className="p-3 bg-green-50 rounded-lg text-center mb-4">
@@ -127,7 +175,7 @@ const ParticipantPortal = () => {
                   }}
                 />
               </div>
-              
+
               <button
                 onClick={joinSession}
                 disabled={!name.trim() || loading}
